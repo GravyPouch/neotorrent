@@ -13,7 +13,15 @@ media server. See [Playback](#playback).
 
 ## Install
 
-Build from source and install into `/Applications`:
+```sh
+brew install --cask GravyPouch/tap/neotorrent
+```
+
+This installs the signed, notarized release along with ffmpeg. Or grab the
+DMG from [Releases](https://github.com/GravyPouch/neotorrent/releases). Both
+are available from v0.2.0, the fork's first release.
+
+To build from source and install into `/Applications` instead:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/main/scripts/install.sh | bash
@@ -26,9 +34,8 @@ The script needs macOS 15+ on Apple Silicon, Xcode, and
 ffmpeg, builds a Release app, and copies it into place. `INSTALL_DIR`,
 `CONFIGURATION=Debug` and `SKIP_FFMPEG=1` change the defaults.
 
-The upstream releases (`brew install --cask lodev09/tap/neotorrent`, or the
-DMG from [its Releases](https://github.com/lodev09/neotorrent/releases)) don't
-include the playback features in this fork.
+The upstream cask (`lodev09/tap/neotorrent`) doesn't include the playback
+features in this fork.
 
 ## Features
 
