@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use neotorrent_core::magnet::{self, MagnetError, MagnetLink};
+use neotorrent_core::media::{
+    CastCommand, Level, PlaybackKind as CorePlaybackKind, TransportState,
+};
 use neotorrent_core::session::{
     self as core, snapshot, AddedTorrent as CoreAddedTorrent, FileEntry as CoreFileEntry,
     NeoTorrentSession as CoreSession, SessionError, TorrentSnapshot as CoreSnapshot,
@@ -81,6 +84,53 @@ pub struct AddedTorrent {
     pub already_managed: bool,
 }
 
+/// How a file is being delivered to the player.
+#[derive(uniffi::Enum)]
+pub enum PlaybackKind {
+    /// The file itself.
+    Direct,
+    /// Repackaged as HLS without re-encoding.
+    Remux,
+    /// Video and/or audio re-encoded.
+    Transcode,
+}
+
+#[derive(uniffi::Record)]
+pub struct Playback {
+    /// Pass to `stop_playback` when done.
+    pub token: String,
+    /// What to give AVPlayer. Reachable from the local network, so an
+    /// AirPlay receiver can fetch it too.
+    pub url: String,
+    pub kind: PlaybackKind,
+}
+
+/// A DLNA renderer (TV, console, receiver…) on the local network.
+#[derive(uniffi::Record)]
+pub struct CastTarget {
+    pub name: String,
+    /// Identifies the device; pass to `cast`.
+    pub location: String,
+}
+
+#[derive(uniffi::Enum)]
+pub enum CastState {
+    Playing,
+    Paused,
+    Stopped,
+    /// Buffering, or between states.
+    Loading,
+}
+
+#[derive(uniffi::Record)]
+pub struct CastStatus {
+    pub state: CastState,
+    /// Seconds.
+    pub position: f64,
+    /// Seconds; 0 when the device doesn't know.
+    pub duration: f64,
+}
+
 impl From<CoreFileEntry> for TorrentFile {
     fn from(f: CoreFileEntry) -> Self {
         Self {
@@ -143,6 +193,8 @@ pub enum NeoTorrentError {
     Session(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("{0}")]
+    Media(String),
 }
 
 impl From<MagnetError> for NeoTorrentError {
@@ -153,7 +205,10 @@ impl From<MagnetError> for NeoTorrentError {
 
 impl From<SessionError> for NeoTorrentError {
     fn from(e: SessionError) -> Self {
-        Self::Session(e.to_string())
+        match e {
+            SessionError::Media(message) => Self::Media(message),
+            other => Self::Session(other.to_string()),
+        }
     }
 }
 
@@ -290,6 +345,141 @@ impl NeoTorrentSession {
             id,
             file_index
         )
+    }
+
+    /// Prepare a file for the built-in player, converting it with ffmpeg if
+    /// AVPlayer or AirPlay wouldn't take it as is. `tool_dirs` are searched
+    /// for ffmpeg before the usual locations. Each `PlaybackKind` is also the
+    /// least processing to apply: retry with the next one if playback fails.
+    pub async fn start_playback(
+        &self,
+        id: u64,
+        file_index: u32,
+        tool_dirs: Vec<String>,
+        at_least: PlaybackKind,
+    ) -> Result<Playback, NeoTorrentError> {
+        let inner = self.inner.clone();
+        let level = match at_least {
+            PlaybackKind::Direct => Level::Auto,
+            PlaybackKind::Remux => Level::Remux,
+            PlaybackKind::Transcode => Level::Transcode,
+        };
+        run(async move {
+            let dirs = tool_dirs.into_iter().map(PathBuf::from).collect();
+            let playback = inner.start_playback(id, file_index, dirs, level).await?;
+            Ok(Playback {
+                token: playback.token,
+                url: playback.url,
+                kind: match playback.kind {
+                    CorePlaybackKind::Direct => PlaybackKind::Direct,
+                    CorePlaybackKind::Remux => PlaybackKind::Remux,
+                    CorePlaybackKind::Transcode => PlaybackKind::Transcode,
+                },
+            })
+        })
+        .await
+    }
+
+    /// Stop serving a playback started with `start_playback`.
+    pub fn stop_playback(&self, token: String) {
+        self.inner.stop_playback(&token);
+    }
+
+    /// DLNA renderers that answer within `wait_ms`.
+    pub async fn cast_targets(&self, wait_ms: u32) -> Result<Vec<CastTarget>, NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move {
+            let wait = std::time::Duration::from_millis(wait_ms.into());
+            let targets = inner.cast_targets(wait).await?;
+            Ok(targets
+                .into_iter()
+                .map(|t| CastTarget {
+                    name: t.name,
+                    location: t.location,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// Play a file on the DLNA renderer at `location`, converting it if the
+    /// renderer won't take it as is. Returns a token for the other `cast_*`
+    /// calls; finish with `stop_cast`.
+    pub async fn cast(
+        &self,
+        id: u64,
+        file_index: u32,
+        tool_dirs: Vec<String>,
+        location: String,
+    ) -> Result<String, NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move {
+            let dirs = tool_dirs.into_iter().map(PathBuf::from).collect();
+            Ok(inner.cast(id, file_index, dirs, &location).await?)
+        })
+        .await
+    }
+
+    pub async fn cast_play(&self, token: String) -> Result<(), NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move { Ok(inner.cast_command(&token, CastCommand::Play).await?) }).await
+    }
+
+    pub async fn cast_pause(&self, token: String) -> Result<(), NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move { Ok(inner.cast_command(&token, CastCommand::Pause).await?) }).await
+    }
+
+    pub async fn cast_seek(&self, token: String, seconds: f64) -> Result<(), NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move {
+            Ok(inner
+                .cast_command(&token, CastCommand::Seek(seconds))
+                .await?)
+        })
+        .await
+    }
+
+    pub async fn cast_status(&self, token: String) -> Result<CastStatus, NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move {
+            let status = inner.cast_status(&token).await?;
+            Ok(CastStatus {
+                state: match status.state {
+                    TransportState::Playing => CastState::Playing,
+                    TransportState::Paused => CastState::Paused,
+                    TransportState::Stopped => CastState::Stopped,
+                    TransportState::Loading => CastState::Loading,
+                },
+                position: status.position,
+                duration: status.duration,
+            })
+        })
+        .await
+    }
+
+    /// Stop the renderer and stop serving it.
+    pub async fn stop_cast(&self, token: String) {
+        let inner = self.inner.clone();
+        let _ = RUNTIME
+            .spawn(async move { inner.stop_cast(&token).await })
+            .await;
+    }
+
+    /// Announce a DLNA media server called `name` that lists the session's
+    /// media files to the local network, or stop (`None`). Returns the port
+    /// it's served on, for a Bonjour announcement.
+    pub async fn set_sharing(
+        &self,
+        name: Option<String>,
+        tool_dirs: Vec<String>,
+    ) -> Result<u16, NeoTorrentError> {
+        let inner = self.inner.clone();
+        run(async move {
+            let dirs = tool_dirs.into_iter().map(PathBuf::from).collect();
+            Ok(inner.set_sharing(name, dirs).await?)
+        })
+        .await
     }
 
     /// Session-wide rate limits in bytes/sec. 0 = unlimited.

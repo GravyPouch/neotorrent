@@ -10,6 +10,10 @@ import UserNotifications
 extension NeoTorrentSession: @unchecked Sendable {}
 extension TorrentSnapshot: @unchecked Sendable {}
 extension TorrentFile: @unchecked Sendable {}
+extension Playback: @unchecked Sendable {}
+extension PlaybackKind: @unchecked Sendable {}
+extension CastTarget: @unchecked Sendable {}
+extension CastStatus: @unchecked Sendable {}
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -209,7 +213,8 @@ enum AddTorrentError: LocalizedError {
 func errorDetail(_ error: Error) -> String {
     guard let e = error as? NeoTorrentError else { return error.localizedDescription }
     switch e {
-    case .InvalidMagnet(let message), .Session(let message), .Cancelled(let message):
+    case .InvalidMagnet(let message), .Session(let message), .Cancelled(let message),
+         .Media(let message):
         return message
     }
 }

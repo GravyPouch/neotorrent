@@ -35,6 +35,11 @@ targets:
         CFBundlePackageType: APPL
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: "Copyright © 2026 Jovanni Lo"
+        # The built-in player loads its stream from this Mac's own LAN
+        # address over plain HTTP, so an AirPlay receiver can fetch it too.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "NeoTorrent streams video to AirPlay devices on your network."
         # Register neotorrent as the handler for magnet: links.
         CFBundleURLTypes:
           - CFBundleURLName: com.lodev09.neotorrent.magnet

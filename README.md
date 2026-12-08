@@ -22,6 +22,13 @@ Or grab the DMG from [Releases](https://github.com/lodev09/neotorrent/releases).
 - Duplicate magnet detection (no accidental re-adds)
 - Pause / resume / remove (with optional file deletion)
 - Per-file selection (skip files you don't want)
+- Built-in video player with AirPlay; plays while still downloading
+- Play on DLNA devices (TVs, consoles, receivers) from the player window
+- Optional DLNA media server: shares your media files with the local
+  network, announced over SSDP and Bonjour
+- Plays any format ffmpeg can read: files AVPlayer and AirPlay can't take
+  as is (MKV, AVI, WMV, VP9, AV1, DTS, …) are repackaged or re-encoded on
+  the fly to H.264/HEVC + AAC/AC-3 HLS
 - Resumes torrents on app launch
 - Session-wide bandwidth limits (live-updatable)
 - Seed ratio limit (auto-pause completed torrents)
@@ -38,6 +45,10 @@ SwiftUI app  ──UniFFI──>  Rust core
                           ├── librqbit  (TCP/uTP/HTTP/UDP trackers, DHT,
                           │              piece picker, disk I/O, streaming
                           │              HTTP API)
+                          ├── neotorrent-core/media  (playback server:
+                          │              direct play or ffmpeg → HLS for
+                          │              AVPlayer and AirPlay; DLNA
+                          │              renderer control and media server)
                           └── neotorrent-core/{tracker,peer,wire,extension,
                               engine}  (WSS tracker + WebRTC peer transport
                               + BT wire protocol + ut_metadata — built from
@@ -53,6 +64,35 @@ The WebRTC modules (`peer.rs`, `tracker.rs`, `wire.rs`, `extension.rs`,
 wired into the librqbit-backed download path. They're kept in tree for a future
 hybrid client that also speaks WebRTC, behind the off-by-default `webrtc` cargo
 feature so the app build doesn't compile them.
+
+## Playback
+
+The built-in player is an AVPlayer window with an AirPlay picker. MP4/MOV
+files with H.264 or HEVC video play directly. Everything else is converted
+by [ffmpeg](https://ffmpeg.org) while it plays: compatible streams are copied
+into HLS untouched, the rest are re-encoded (hardware H.264, or 10-bit HEVC
+for HDR). ffmpeg isn't bundled; install it with `brew install ffmpeg`.
+
+The stream is served from this Mac under a random per-playback URL, because
+an AirPlay receiver fetches the video itself rather than having it pushed.
+The URL uses the Mac's Bonjour name (`your-mac.local`) when that resolves,
+and its LAN address otherwise. To use VLC, IINA, mpv, or another app instead,
+pick it in Settings → Playback.
+
+### DLNA
+
+The TV button in the player window lists the DLNA renderers found on the
+network. Picking one sends it the file and turns the window into its remote
+(play/pause, seek). Renderers get the original file when they're likely to
+play it, and an H.264 + AC-3/AAC MPEG transport stream converted on the fly
+otherwise (or if they refuse the original).
+
+Settings → Playback → "Share on local network" turns NeoTorrent into a DLNA
+media server: every media file in your torrents is listed to devices that
+browse for one, with the same converted fallback. It's announced over SSDP
+(for DLNA clients) and Bonjour (as a web page listing the files). It's off by
+default: like any DLNA server it has no access control, so everyone on the
+network can see and fetch those files while it's on.
 
 ## Contributing
 

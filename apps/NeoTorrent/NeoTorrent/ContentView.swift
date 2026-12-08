@@ -84,7 +84,8 @@ struct ContentView: View {
     }
 
     private var torrentList: some View {
-        let playerName = VideoPlayer.resolve(prefs.videoPlayer)?.name
+        let playsInApp = prefs.videoPlayer == VideoPlayer.builtInID
+        let playerName = playsInApp ? nil : VideoPlayer.resolve(prefs.videoPlayer)?.name
         return ScrollView {
             VStack(spacing: 10) {
                 ForEach(store.torrents, id: \.id) { t in
@@ -105,6 +106,7 @@ struct ContentView: View {
                         playURL: store.playableURLs[t.id],
                         isPlaying: store.playingTorrentID == t.id,
                         playerName: playerName,
+                        playsInApp: playsInApp,
                         onPlay: { store.togglePlayback(id: t.id) },
                         poster: posters.image(for: t.infoHash)
                     )
@@ -161,6 +163,7 @@ struct TorrentRow: View {
     let playURL: URL?
     let isPlaying: Bool
     let playerName: String?
+    let playsInApp: Bool
     let onPlay: () -> Void
     let poster: NSImage?
 
@@ -323,6 +326,7 @@ struct TorrentRow: View {
     }
 
     private var playHelp: String {
+        if playsInApp { return isPlaying ? "Stop" : "Play" }
         if let playerName { return isPlaying ? "Stop \(playerName)" : "Play in \(playerName)" }
         return playURL?.isFileURL == true ? "Open in default app" : "Stream in browser"
     }

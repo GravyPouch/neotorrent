@@ -14,6 +14,8 @@ Prerequisites:
 - [`just`](https://github.com/casey/just) (`brew install just`)
 - [`create-dmg`](https://github.com/create-dmg/create-dmg) (`brew install create-dmg`;
   only for `just dmg`)
+- [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`; only to play files the
+  built-in player has to convert)
 
 Common tasks:
 
@@ -67,6 +69,13 @@ neotorrent/
 just test       # unit tests
 just test-net   # live-network smoke tests (`--features webrtc`): WSS tracker
                 # announce + Sintel metadata fetch from WebRTC peers
+```
+
+To try a media file against the playback server without the app (prints the
+URL the player would be given):
+
+```sh
+cargo run --release -p neotorrent-core --example play -- movie.mkv [remux|transcode]
 ```
 
 Run `just check` (fmt + clippy + tests) before pushing. CI runs the same checks

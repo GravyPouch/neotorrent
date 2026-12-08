@@ -9,7 +9,6 @@ license.workspace = true
 webrtc = [
     "dep:tokio-tungstenite",
     "dep:webrtc",
-    "dep:bytes",
     "dep:serde_bencode",
     "dep:serde_bytes",
     "dep:sha1",
@@ -21,7 +20,11 @@ webrtc = [
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 webrtc = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
+bytes.workspace = true
+axum.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+socket2.workspace = true
 serde_bencode = { workspace = true, optional = true }
 serde_bytes = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
@@ -36,3 +39,6 @@ rand = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 form_urlencoded.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["signal"] }

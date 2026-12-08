@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import dnssd
 
 @MainActor
 @Observable
@@ -12,6 +13,7 @@ final class Preferences {
     static let seedRatioLimitKey = "preferences.seedRatioLimit"
     static let preventSleepKey = "preferences.preventSleep"
     static let videoPlayerKey = "preferences.videoPlayer"
+    static let shareLibraryKey = "preferences.shareLibrary"
 
     /// The FFI takes UInt32 bytes/sec; 4095 MB/s is the largest that fits.
     static let maxMBps = 4095.0
@@ -62,12 +64,24 @@ final class Preferences {
     var preventSleep: Bool {
         didSet { UserDefaults.standard.set(preventSleep, forKey: Self.preventSleepKey) }
     }
-    /// Bundle ID of the app media plays in. Empty = automatic.
+    /// Bundle ID of the app media plays in. `VideoPlayer.builtInID` = the
+    /// built-in player; empty = the first installed known player.
     var videoPlayer: String {
         didSet { UserDefaults.standard.set(videoPlayer, forKey: Self.videoPlayerKey) }
     }
 
+    /// Offer the session's media files to the local network as a DLNA
+    /// media server, announced over SSDP and Bonjour.
+    var shareLibrary: Bool {
+        didSet {
+            UserDefaults.standard.set(shareLibrary, forKey: Self.shareLibraryKey)
+            applySharing()
+        }
+    }
+
     @ObservationIgnored private var session: NeoTorrentSession?
+    /// The Bonjour registration; lives as long as this reference does.
+    @ObservationIgnored private var bonjour: DNSServiceRef?
 
     static var defaultDownloadDir: String {
         (NSHomeDirectory() as NSString).appendingPathComponent("Downloads")
@@ -82,16 +96,35 @@ final class Preferences {
         // For bools, default to true if never set.
         self.playSounds = d.object(forKey: Self.playSoundsKey) as? Bool ?? true
         self.preventSleep = d.object(forKey: Self.preventSleepKey) as? Bool ?? true
-        self.videoPlayer = d.string(forKey: Self.videoPlayerKey) ?? ""
+        self.videoPlayer = d.string(forKey: Self.videoPlayerKey) ?? VideoPlayer.builtInID
+        self.shareLibrary = d.bool(forKey: Self.shareLibraryKey)
     }
 
     func attach(_ session: NeoTorrentSession) {
         self.session = session
         applyLimits()
+        if shareLibrary { applySharing() }
     }
 
     private static func clampRate(_ mbps: Double) -> Double {
         mbps.isFinite ? min(max(0, mbps), maxMBps) : 0
+    }
+
+    private func applySharing() {
+        guard let session else { return }
+        let sharing = shareLibrary
+        let name = "NeoTorrent (\(Host.current().localizedName ?? "Mac"))"
+        Task {
+            let port = try? await session.setSharing(name: sharing ? name : nil, toolDirs: MediaTools.dirs)
+            // A later toggle may have overtaken this one.
+            guard sharing == shareLibrary else { return }
+            if let bonjour { DNSServiceRefDeallocate(bonjour) }
+            bonjour = nil
+            guard sharing, let port else { return }
+            // The server's page lists the shared files, so announce it as a
+            // web site: it shows up by name wherever Bonjour is browsed.
+            DNSServiceRegister(&bonjour, 0, 0, name, "_http._tcp", nil, nil, port.bigEndian, 0, nil, nil, nil)
+        }
     }
 
     private func applyLimits() {
@@ -167,6 +200,7 @@ struct SettingsView: View {
                         LabeledContent("Video player") {
                             HStack {
                                 Picker("Video player", selection: $bindable.videoPlayer) {
+                                    Text("NeoTorrent").tag(VideoPlayer.builtInID)
                                     Text("Automatic").tag("")
                                     ForEach(playerChoices, id: \.bundleID) { player in
                                         Text(player.name).tag(player.bundleID)
@@ -180,6 +214,9 @@ struct SettingsView: View {
                         Text("Automatic picks VLC, IINA, or mpv (in that order) if installed, otherwise the system default. Other apps may only play completed downloads.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                    Section {
+                        Toggle("Share on local network", isOn: $bindable.shareLibrary)
                     }
                 }
             }

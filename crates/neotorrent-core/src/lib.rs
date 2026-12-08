@@ -5,6 +5,7 @@ pub mod engine;
 #[cfg(feature = "webrtc")]
 pub mod extension;
 pub mod magnet;
+pub mod media;
 #[cfg(feature = "webrtc")]
 pub mod peer;
 pub mod session;

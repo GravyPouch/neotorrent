@@ -15,7 +15,10 @@ use librqbit::{
     SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use thiserror::Error;
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
+
+use crate::media::{self, CastCommand, CastStatus, CastTarget, MediaServer, Playback};
 
 const MAX_TORRENT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
@@ -32,6 +35,8 @@ pub enum SessionError {
     Torrent(String),
     #[error("torrent {0} not found")]
     NotFound(u64),
+    #[error("{0}")]
+    Media(String),
 }
 
 impl From<anyhow::Error> for SessionError {
@@ -44,9 +49,12 @@ pub struct NeoTorrentSession {
     inner: Arc<Session>,
     api: Api,
     download_dir: PathBuf,
+    state_dir: PathBuf,
     streaming_port: u16,
     http_task: JoinHandle<()>,
     next_id: AtomicUsize,
+    /// Serves in-app playback; started on first use.
+    media: OnceCell<MediaServer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,9 +145,11 @@ impl NeoTorrentSession {
             inner,
             api,
             download_dir,
+            state_dir,
             streaming_port,
             http_task,
             next_id: AtomicUsize::new(next_id),
+            media: OnceCell::new(),
         })
     }
 
@@ -270,29 +280,7 @@ impl NeoTorrentSession {
     }
 
     pub fn files(&self, id: u64) -> Result<Vec<FileEntry>, SessionError> {
-        let h = self.handle(id)?;
-        let progress = h.stats().file_progress;
-        // None ⇒ all files selected; Some(set) ⇒ only those.
-        let only: Option<std::collections::HashSet<usize>> =
-            h.only_files().map(|v| v.into_iter().collect());
-        let result = h.with_metadata(|m| {
-            m.file_infos
-                .iter()
-                .enumerate()
-                .map(|(i, fi)| FileEntry {
-                    index: i as u32,
-                    path: fi.relative_filename.to_string_lossy().into_owned(),
-                    length: fi.len,
-                    downloaded: progress.get(i).copied().unwrap_or(0),
-                    selected: only.as_ref().is_none_or(|s| s.contains(&i)),
-                })
-                .collect::<Vec<_>>()
-        });
-        match result {
-            Ok(files) => Ok(files),
-            // Metadata not yet resolved — return empty list rather than erroring.
-            Err(_) => Ok(Vec::new()),
-        }
+        Ok(file_entries(&self.handle(id)?))
     }
 
     pub async fn set_only_files(&self, id: u64, indices: Vec<u32>) -> Result<(), SessionError> {
@@ -310,12 +298,223 @@ impl NeoTorrentSession {
         self.inner.ratelimits.set_upload_bps(limit(upload_bps));
     }
 
+    /// Make a file playable by AVPlayer and AirPlay receivers and return
+    /// where to fetch it. `tool_dirs` are searched for ffmpeg first. Call
+    /// `stop_playback` with the returned token when done.
+    pub async fn start_playback(
+        &self,
+        id: u64,
+        file_index: u32,
+        tool_dirs: Vec<PathBuf>,
+        level: media::Level,
+    ) -> Result<Playback, SessionError> {
+        let source = self.source(id, file_index)?;
+        self.media_server()
+            .await?
+            .open(source, &tool_dirs, level)
+            .await
+            .map_err(SessionError::Media)
+    }
+
+    async fn media_server(&self) -> Result<&MediaServer, SessionError> {
+        self.media
+            .get_or_try_init(MediaServer::bind)
+            .await
+            .map_err(|e| SessionError::Media(format!("couldn't start the media server: {e}")))
+    }
+
+    fn source(&self, id: u64, file_index: u32) -> Result<media::Source, SessionError> {
+        let entry = self
+            .files(id)?
+            .into_iter()
+            .find(|f| f.index == file_index)
+            .ok_or_else(|| SessionError::Media("no such file in this torrent".into()))?;
+        let path = self.output_folder(id)?.join(&entry.path);
+        let complete = is_complete(&entry, &path);
+        Ok(media::Source {
+            api: self.api.clone(),
+            torrent: id as usize,
+            file: file_index as usize,
+            name: entry.path,
+            local: complete.then_some(path),
+            stream_url: stream_url(self.streaming_port, id, file_index),
+        })
+    }
+
+    /// DLNA renderers (TVs, consoles, receivers) found on the local network
+    /// within `wait`.
+    pub async fn cast_targets(
+        &self,
+        wait: std::time::Duration,
+    ) -> Result<Vec<CastTarget>, SessionError> {
+        Ok(self.media_server().await?.cast_targets(wait).await)
+    }
+
+    /// Play a file on the DLNA renderer at `location` (from `cast_targets`).
+    /// Returns a token for `cast_command`, `cast_status` and `stop_cast`.
+    pub async fn cast(
+        &self,
+        id: u64,
+        file_index: u32,
+        tool_dirs: Vec<PathBuf>,
+        location: &str,
+    ) -> Result<String, SessionError> {
+        let source = self.source(id, file_index)?;
+        self.media_server()
+            .await?
+            .cast(source, &tool_dirs, location)
+            .await
+            .map_err(SessionError::Media)
+    }
+
+    pub async fn cast_command(
+        &self,
+        token: &str,
+        command: CastCommand,
+    ) -> Result<(), SessionError> {
+        self.media_server()
+            .await?
+            .cast_command(token, command)
+            .await
+            .map_err(SessionError::Media)
+    }
+
+    pub async fn cast_status(&self, token: &str) -> Result<CastStatus, SessionError> {
+        self.media_server()
+            .await?
+            .cast_status(token)
+            .await
+            .map_err(SessionError::Media)
+    }
+
+    pub async fn stop_cast(&self, token: &str) {
+        if let Some(server) = self.media.get() {
+            server.stop_cast(token).await;
+        }
+    }
+
+    /// Announce a DLNA media server called `name` on the local network that
+    /// lists every media file in the session, or (`None`) stop. Returns the
+    /// port the server listens on.
+    pub async fn set_sharing(
+        &self,
+        name: Option<String>,
+        tool_dirs: Vec<PathBuf>,
+    ) -> Result<u16, SessionError> {
+        let server = self.media_server().await?;
+        let sharing = name.map(|name| (name, self.library()));
+        server
+            .set_sharing(sharing, &self.state_dir, &tool_dirs)
+            .await
+            .map_err(SessionError::Media)?;
+        Ok(server.port())
+    }
+
+    /// Lists the session's media files for the shared library, each time
+    /// it's called.
+    fn library(&self) -> media::LibraryItems {
+        let session = self.inner.clone();
+        let api = self.api.clone();
+        let port = self.streaming_port;
+        Arc::new(move || {
+            let mut items = Vec::new();
+            for handle in session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>())
+            {
+                let id = handle.id();
+                let Ok(details) = api.api_torrent_details(TorrentIdOrHash::Id(id)) else {
+                    continue;
+                };
+                let folder = PathBuf::from(details.output_folder);
+                for entry in file_entries(&handle) {
+                    let name = Path::new(&entry.path);
+                    let extension = name
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let Some(audio) = media::media_kind(&extension).filter(|_| entry.selected)
+                    else {
+                        continue;
+                    };
+                    let path = folder.join(&entry.path);
+                    let url = stream_url(port, id as u64, entry.index);
+                    let (source, input) = if is_complete(&entry, &path) {
+                        let input = path.to_string_lossy().into_owned();
+                        (media::FileSource::Disk(path), input)
+                    } else {
+                        let source = media::FileSource::Torrent {
+                            api: api.clone(),
+                            torrent: id,
+                            file: entry.index as usize,
+                        };
+                        (source, url)
+                    };
+                    items.push(media::LibraryItem {
+                        id: format!("{id}-{}", entry.index),
+                        title: name
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        extension,
+                        size: entry.length,
+                        audio,
+                        source,
+                        input,
+                    });
+                }
+            }
+            items
+        })
+    }
+
+    /// Stop serving a playback and whatever ffmpeg is producing for it.
+    pub fn stop_playback(&self, token: &str) {
+        if let Some(server) = self.media.get() {
+            server.unpublish(token);
+        }
+    }
+
     /// Pause every torrent (without persisting the pause) and stop background
     /// tasks. Call before the process exits.
     pub async fn shutdown(&self) {
+        if let Some(server) = self.media.get() {
+            server.shutdown();
+        }
         self.http_task.abort();
         self.inner.stop().await;
     }
+}
+
+/// A torrent's files. Empty until its metadata is resolved.
+fn file_entries(h: &Arc<ManagedTorrent>) -> Vec<FileEntry> {
+    let progress = h.stats().file_progress;
+    // None ⇒ all files selected; Some(set) ⇒ only those.
+    let only: Option<std::collections::HashSet<usize>> =
+        h.only_files().map(|v| v.into_iter().collect());
+    h.with_metadata(|m| {
+        m.file_infos
+            .iter()
+            .enumerate()
+            .map(|(i, fi)| FileEntry {
+                index: i as u32,
+                path: fi.relative_filename.to_string_lossy().into_owned(),
+                length: fi.len,
+                downloaded: progress.get(i).copied().unwrap_or(0),
+                selected: only.as_ref().is_none_or(|s| s.contains(&i)),
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The file is fully downloaded and on disk at `path`.
+fn is_complete(entry: &FileEntry, path: &Path) -> bool {
+    entry.downloaded >= entry.length
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == entry.length)
+}
+
+/// librqbit's loopback URL for a file; reads block on missing pieces.
+fn stream_url(port: u16, id: u64, file_index: u32) -> String {
+    format!("http://127.0.0.1:{port}/torrents/{id}/stream/{file_index}")
 }
 
 /// Send librqbit's logs to `log_file`, rotating it once it passes 10 MiB.
@@ -648,6 +847,179 @@ mod tests {
         let next = fx.torrent("later.bin", &[("later.bin", 5)]).await;
         let added = s.add(next.to_str().unwrap(), None).await.unwrap();
         assert!(added.id > id);
+    }
+
+    async fn http(port: u16, method: &str, path: &str, body: &str) -> (String, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        (head.to_string(), body.to_string())
+    }
+
+    /// A session holding one fully "downloaded" media file.
+    async fn session_with_media(fx: &Fixture, name: &str) -> (NeoTorrentSession, u64) {
+        let t = fx.torrent(name, &[(name, 5000)]).await;
+        std::fs::copy(fx.root.join("src").join(name), fx.downloads().join(name)).unwrap();
+        let s = fx.session().await;
+        let id = s.add(t.to_str().unwrap(), None).await.unwrap().id;
+        for _ in 0..100 {
+            if snapshot(&s.handle(id).unwrap()).is_finished {
+                return (s, id);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("torrent never finished checking");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shared_library_is_browsable_over_dlna() {
+        let fx = Fixture::new("dlna-share");
+        let (s, id) = session_with_media(&fx, "clip.mkv").await;
+        let port = s
+            .set_sharing(Some("Test Mac".into()), Vec::new())
+            .await
+            .unwrap();
+
+        let (head, body) = http(port, "GET", "/dlna/device.xml", "").await;
+        assert!(head.starts_with("HTTP/1.1 200"));
+        assert!(body.contains("<friendlyName>Test Mac</friendlyName>"));
+        assert!(body.contains("urn:schemas-upnp-org:device:MediaServer:1"));
+        // The identity survives being switched off and on.
+        let uuid = std::fs::read_to_string(fx.state().join("dlna-uuid")).unwrap();
+        assert!(body.contains(&format!("<UDN>uuid:{uuid}</UDN>")));
+
+        let browse = "<s:Envelope><s:Body><u:Browse><ObjectID>0</ObjectID>\
+            <BrowseFlag>BrowseDirectChildren</BrowseFlag><StartingIndex>0</StartingIndex>\
+            <RequestedCount>0</RequestedCount></u:Browse></s:Body></s:Envelope>";
+        let (head, body) = http(port, "POST", "/dlna/control/cds", browse).await;
+        assert!(head.starts_with("HTTP/1.1 200"));
+        assert!(body.contains("<TotalMatches>1</TotalMatches>"));
+        assert!(body.contains("clip.mkv"));
+        let url = format!("http://127.0.0.1:{port}/library/{id}-0/file/media.mkv");
+        assert!(body.contains(&url));
+        assert!(body.contains("http-get:*:video/x-matroska:"));
+
+        let (head, body) = http(port, "GET", &format!("/library/{id}-0/file/media.mkv"), "").await;
+        assert!(head.starts_with("HTTP/1.1 200"));
+        assert_eq!(body.len(), 5000);
+        let (head, body) = http(port, "GET", "/", "").await;
+        assert!(head.starts_with("HTTP/1.1 200") && body.contains("clip.mkv"));
+        let (head, _) = http(port, "SUBSCRIBE", "/dlna/event/cds", "").await;
+        assert!(head.starts_with("HTTP/1.1 200") && head.to_lowercase().contains("sid: uuid:"));
+
+        s.set_sharing(None, Vec::new()).await.unwrap();
+        for path in [
+            "/dlna/device.xml",
+            "/",
+            &format!("/library/{id}-0/file/media.mkv"),
+        ] {
+            let (head, _) = http(port, "GET", path, "").await;
+            assert!(head.starts_with("HTTP/1.1 404"), "{path} still served");
+        }
+        s.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn casting_drives_a_dlna_renderer() {
+        use axum::routing::{get, post};
+        use std::sync::Mutex;
+
+        // A renderer that records what it's told and reports a fixed position.
+        let actions: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = actions.clone();
+        let app = axum::Router::new()
+            .route(
+                "/desc.xml",
+                get(|| async {
+                    "<root><device><friendlyName>Fake TV</friendlyName><serviceList><service>\
+                     <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>\
+                     <controlURL>/control</controlURL></service></serviceList></device></root>"
+                }),
+            )
+            .route(
+                "/control",
+                post(move |body: String| async move {
+                    let action = body.split("<u:").nth(1).unwrap_or_default();
+                    let name = action.split(' ').next().unwrap_or_default().to_string();
+                    let uri = body.split("<CurrentURI>").nth(1);
+                    let uri = uri.and_then(|u| u.split('<').next()).unwrap_or_default();
+                    let target = body.split("<Target>").nth(1);
+                    let target = target.and_then(|t| t.split('<').next()).unwrap_or_default();
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{name} {uri}{target}").trim().to_string());
+                    "<s:Envelope><s:Body><u:R><CurrentTransportState>PAUSED_PLAYBACK\
+                     </CurrentTransportState><RelTime>0:01:05</RelTime>\
+                     <TrackDuration>1:00:00</TrackDuration></u:R></s:Body></s:Envelope>"
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let renderer = format!("http://{}/desc.xml", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let fx = Fixture::new("dlna-cast");
+        let (s, id) = session_with_media(&fx, "clip.mkv").await;
+        let token = s.cast(id, 0, Vec::new(), &renderer).await.unwrap();
+
+        // The renderer was handed a URL it can actually fetch.
+        let sent = actions.lock().unwrap().clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!((sent[0].as_str(), sent[2].as_str()), ("Stop", "Play"));
+        let uri = sent[1].strip_prefix("SetAVTransportURI ").unwrap();
+        assert!(uri.ends_with(&format!("/{token}/file/media.mkv")), "{uri}");
+        let port: u16 = uri
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let path = format!("/{token}/file/media.mkv");
+        let (head, body) = http(port, "GET", &path, "").await;
+        assert!(head.starts_with("HTTP/1.1 200") && body.len() == 5000);
+        assert!(
+            head.contains("contentfeatures.dlna.org") || head.contains("contentFeatures.dlna.org")
+        );
+
+        let status = s.cast_status(&token).await.unwrap();
+        assert_eq!(status.state, media::TransportState::Paused);
+        assert_eq!((status.position, status.duration), (65.0, 3600.0));
+        s.cast_command(&token, CastCommand::Seek(754.0))
+            .await
+            .unwrap();
+        s.cast_command(&token, CastCommand::Pause).await.unwrap();
+        s.stop_cast(&token).await;
+        let sent = actions.lock().unwrap().clone();
+        let tail: Vec<&str> = sent
+            .iter()
+            .rev()
+            .take(3)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["Seek 0:12:34", "Pause", "Stop"]);
+
+        let (head, _) = http(port, "GET", &path, "").await;
+        assert!(head.starts_with("HTTP/1.1 404"));
+        assert!(s.cast_status(&token).await.is_err());
+        assert!(s
+            .cast(id, 0, Vec::new(), "http://127.0.0.1:1/none.xml")
+            .await
+            .is_err());
+        s.shutdown().await;
     }
 
     #[test]

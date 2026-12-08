@@ -23,6 +23,7 @@ final class TorrentStore {
     @ObservationIgnored private var prefs: Preferences?
     @ObservationIgnored private var posters: PosterStore?
     @ObservationIgnored private var playingProcess: Process?
+    @ObservationIgnored private var playerWindow: PlayerWindow?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var removingIDs: Set<UInt64> = []
@@ -219,6 +220,22 @@ final class TorrentStore {
         let wasPlaying = playingTorrentID == id
         stopPlayback()
         guard !wasPlaying, let url = playableURLs[id] else { return }
+        if prefs?.videoPlayer == VideoPlayer.builtInID,
+           let session = sessionHolder?.session,
+           let media = Self.largestPlayableMedia(in: files[id] ?? []) {
+            playerWindow = PlayerWindow(
+                session: session,
+                torrentID: id,
+                fileIndex: media.index,
+                title: (media.path as NSString).lastPathComponent
+            ) { [weak self] in
+                guard let self, playingTorrentID == id else { return }
+                playerWindow = nil
+                playingTorrentID = nil
+            }
+            playingTorrentID = id
+            return
+        }
         guard let player = VideoPlayer.resolve(prefs?.videoPlayer ?? "") else {
             NSWorkspace.shared.open(url)
             return
@@ -258,6 +275,8 @@ final class TorrentStore {
         if let proc = playingProcess, proc.isRunning { proc.terminate() }
         playingProcess = nil
         playingTorrentID = nil
+        playerWindow?.close()
+        playerWindow = nil
     }
 
     nonisolated private static func largestPlayableMedia(in files: [TorrentFile]) -> TorrentFile? {
@@ -270,7 +289,12 @@ final class TorrentStore {
         let media: Set<String> = [
             "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
             "mpg", "mpeg", "ts", "3gp",
-            "mp3", "m4a", "aac", "ogg", "flac", "wav", "opus"
+            "m2ts", "mts", "m2v", "mpe", "vob", "ogv", "ogm", "rm", "rmvb",
+            "asf", "divx", "xvid", "f4v", "mxf", "3g2", "wtv", "dv", "mk3d",
+            "qt", "tp", "trp", "nut", "y4m", "amv",
+            "mp3", "m4a", "aac", "ogg", "flac", "wav", "opus",
+            "oga", "mka", "wma", "aiff", "aif", "ac3", "eac3", "dts", "ape",
+            "wv", "tta", "amr", "m4b", "mp2", "caf"
         ]
         return media.contains(ext.lowercased())
     }

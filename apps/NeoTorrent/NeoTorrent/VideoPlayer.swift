@@ -24,6 +24,9 @@ struct VideoPlayer {
         return (executable, cli.arguments)
     }
 
+    /// Preference value for the built-in player (`PlayerWindow`).
+    static let builtInID = "builtin"
+
     /// Preferred order for "Automatic".
     private static let known = ["org.videolan.vlc", "com.colliderli.iina", "io.mpv"]
 

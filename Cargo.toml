@@ -10,7 +10,11 @@ license = "MIT"
 
 [workspace.dependencies]
 uniffi = "0.28"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "net", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "net", "time", "io-util", "fs", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+reqwest = { version = "0.12", default-features = false }
+socket2 = { version = "0.6", features = ["all"] }
 tokio-tungstenite = { version = "0.24", features = ["connect", "native-tls"] }
 webrtc = "0.12"
 bytes = "1"
