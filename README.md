@@ -15,6 +15,20 @@ brew install --cask lodev09/tap/neotorrent
 
 Or grab the DMG from [Releases](https://github.com/lodev09/neotorrent/releases).
 
+To build this fork from source and install it into `/Applications` (needs
+Xcode and [Homebrew](https://brew.sh); installs the other build tools and
+ffmpeg):
+
+```sh
+./scripts/install.sh
+```
+
+or, without a checkout:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/feat/native-playback/scripts/install.sh | bash
+```
+
 ## Features
 
 - Add torrents via magnet URI, `.torrent` file, drag-and-drop, or paste
