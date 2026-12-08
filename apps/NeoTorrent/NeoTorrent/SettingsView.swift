@@ -97,7 +97,7 @@ final class Preferences {
         self.playSounds = d.object(forKey: Self.playSoundsKey) as? Bool ?? true
         self.preventSleep = d.object(forKey: Self.preventSleepKey) as? Bool ?? true
         self.videoPlayer = d.string(forKey: Self.videoPlayerKey) ?? VideoPlayer.builtInID
-        self.shareLibrary = d.bool(forKey: Self.shareLibraryKey)
+        self.shareLibrary = d.object(forKey: Self.shareLibraryKey) as? Bool ?? true
     }
 
     func attach(_ session: NeoTorrentSession) {

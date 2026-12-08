@@ -24,8 +24,8 @@ Or grab the DMG from [Releases](https://github.com/lodev09/neotorrent/releases).
 - Per-file selection (skip files you don't want)
 - Built-in video player with AirPlay; plays while still downloading
 - Play on DLNA devices (TVs, consoles, receivers) from the player window
-- Optional DLNA media server: shares your media files with the local
-  network, announced over SSDP and Bonjour
+- DLNA media server: shares your media files with the local network,
+  announced over SSDP and Bonjour (toggleable)
 - Plays any format ffmpeg can read: files AVPlayer and AirPlay can't take
   as is (MKV, AVI, WMV, VP9, AV1, DTS, …) are repackaged or re-encoded on
   the fly to H.264/HEVC + AAC/AC-3 HLS
@@ -87,12 +87,12 @@ network. Picking one sends it the file and turns the window into its remote
 play it, and an H.264 + AC-3/AAC MPEG transport stream converted on the fly
 otherwise (or if they refuse the original).
 
-Settings → Playback → "Share on local network" turns NeoTorrent into a DLNA
-media server: every media file in your torrents is listed to devices that
+NeoTorrent is also a DLNA media server (Settings → Playback → "Share on
+local network", on by default): every media file in your torrents is listed to devices that
 browse for one, with the same converted fallback. It's announced over SSDP
-(for DLNA clients) and Bonjour (as a web page listing the files). It's off by
-default: like any DLNA server it has no access control, so everyone on the
-network can see and fetch those files while it's on.
+(for DLNA clients) and Bonjour (as a web page listing the files). Like any
+DLNA server it has no access control, so everyone on the network can see and
+fetch those files while it's on.
 
 ## Contributing
 
