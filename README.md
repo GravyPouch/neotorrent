@@ -5,29 +5,30 @@ Native macOS torrent client. SwiftUI on top of a Rust core. Apple Silicon only.
 Built as a replacement for WebTorrent Desktop — no Electron, no Node, native
 everything.
 
+This is a fork of [lodev09/neotorrent](https://github.com/lodev09/neotorrent)
+that adds a built-in video player with AirPlay, DLNA casting, and a DLNA
+media server. See [Playback](#playback).
+
 <img alt="NeoTorrent" src="preview.png" height="500" />
 
 ## Install
 
-```sh
-brew install --cask lodev09/tap/neotorrent
-```
-
-Or grab the DMG from [Releases](https://github.com/lodev09/neotorrent/releases).
-
-To build this fork from source and install it into `/Applications` (needs
-Xcode and [Homebrew](https://brew.sh); installs the other build tools and
-ffmpeg):
-
-```sh
-./scripts/install.sh
-```
-
-or, without a checkout:
+Build from source and install into `/Applications`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/main/scripts/install.sh | bash
 ```
+
+or, from a checkout, `./scripts/install.sh`.
+
+The script needs macOS 15+ on Apple Silicon, Xcode, and
+[Homebrew](https://brew.sh). It installs the remaining build tools and
+ffmpeg, builds a Release app, and copies it into place. `INSTALL_DIR`,
+`CONFIGURATION=Debug` and `SKIP_FFMPEG=1` change the defaults.
+
+The upstream releases (`brew install --cask lodev09/tap/neotorrent`, or the
+DMG from [its Releases](https://github.com/lodev09/neotorrent/releases)) don't
+include the playback features in this fork.
 
 ## Features
 
@@ -69,7 +70,8 @@ SwiftUI app  ──UniFFI──>  Rust core
                               scratch, currently parallel to librqbit)
 ```
 
-- `crates/neotorrent-core` — engine, librqbit wrapper, custom WebRTC stack
+- `crates/neotorrent-core` — engine, librqbit wrapper, playback server,
+  custom WebRTC stack
 - `crates/neotorrent-ffi` — UniFFI exports (`NeoTorrentSession`, `parseMagnet`, …)
 - `apps/NeoTorrent` — SwiftUI app (XcodeGen-managed project)
 
@@ -102,11 +104,11 @@ play it, and an H.264 + AC-3/AAC MPEG transport stream converted on the fly
 otherwise (or if they refuse the original).
 
 NeoTorrent is also a DLNA media server (Settings → Playback → "Share on
-local network", on by default): every media file in your torrents is listed to devices that
-browse for one, with the same converted fallback. It's announced over SSDP
-(for DLNA clients) and Bonjour (as a web page listing the files). Like any
-DLNA server it has no access control, so everyone on the network can see and
-fetch those files while it's on.
+local network", on by default): every media file in your torrents is listed
+to devices that browse for one, with the same converted fallback. It's
+announced over SSDP (for DLNA clients) and Bonjour (as a web page listing the
+files). Like any DLNA server it has no access control, so everyone on the
+network can see and fetch those files while it's on.
 
 ## Contributing
 
@@ -118,6 +120,8 @@ Build, layout, tests, and release workflow are documented in
 - [librqbit](https://github.com/ikatson/rqbit) — pure-Rust BitTorrent client
 - [webrtc-rs](https://github.com/webrtc-rs/webrtc) — pure-Rust WebRTC
 - [UniFFI](https://github.com/mozilla/uniffi-rs) — Rust ↔ Swift bridge
+- [ffmpeg](https://ffmpeg.org) — converts what the player and receivers
+  can't take as is (installed separately)
 
 ## Inspiration
 
@@ -138,4 +142,5 @@ drove the rewrite:
 
 ---
 
-Made with ❤️ by [@lodev09](http://linkedin.com/in/lodev09/)
+Made with ❤️ by [@lodev09](http://linkedin.com/in/lodev09/). Playback,
+AirPlay and DLNA added in this fork by [@GravyPouch](https://github.com/GravyPouch).
