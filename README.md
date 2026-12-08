@@ -26,7 +26,7 @@ ffmpeg):
 or, without a checkout:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/feat/native-playback/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/main/scripts/install.sh | bash
 ```
 
 ## Features

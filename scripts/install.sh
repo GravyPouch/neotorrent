@@ -4,7 +4,7 @@ set -euo pipefail
 # Build NeoTorrent from source and install it into /Applications.
 #
 # From a checkout:   ./scripts/install.sh
-# Without one:       curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/feat/native-playback/scripts/install.sh | bash
+# Without one:       curl -fsSL https://raw.githubusercontent.com/GravyPouch/neotorrent/main/scripts/install.sh | bash
 #
 # Environment:
 #   NEOTORRENT_REPO   git URL to clone when not run from a checkout
@@ -14,7 +14,7 @@ set -euo pipefail
 #   SKIP_FFMPEG=1     don't install ffmpeg (needed to play non-MP4 files)
 
 REPO="${NEOTORRENT_REPO:-https://github.com/GravyPouch/neotorrent.git}"
-REF="${NEOTORRENT_REF:-feat/native-playback}"
+REF="${NEOTORRENT_REF:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/Applications}"
 CONFIGURATION="${CONFIGURATION:-Release}"
 
