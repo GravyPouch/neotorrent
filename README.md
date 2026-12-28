@@ -56,7 +56,9 @@ features in this fork.
 - Seed ratio limit (auto-pause completed torrents)
 - Accepts incoming peer connections (UPnP port forwarding)
 - Keeps the Mac awake while downloading (toggleable)
-- Customizable download folder (applies without restart)
+- Downloads to `~/Movies`, filed by year, first letter and title
+  (`Movies/2019/P/Parasite/`); folder customizable and filing
+  toggleable, both without restart
 - macOS default handler for `magnet:` links and `.torrent` files
 - Completion notifications + action/chime sound effects (toggleable)
 

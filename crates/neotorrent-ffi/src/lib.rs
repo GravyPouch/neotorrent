@@ -259,16 +259,21 @@ impl NeoTorrentSession {
     /// Add a magnet link, http(s) .torrent URL, or local .torrent file (path
     /// or file URL). Magnets resolve metadata before returning. `token`
     /// identifies the add for `cancel_add`; `output_folder` overrides the
-    /// session's default download folder.
+    /// session's default download folder; `organize` files the torrent
+    /// under `<year>/<initial>/<title>/` inside it.
     pub async fn add_torrent(
         &self,
         uri: String,
         output_folder: Option<String>,
+        organize: bool,
         token: String,
     ) -> Result<AddedTorrent, NeoTorrentError> {
         let inner = self.inner.clone();
-        let task =
-            RUNTIME.spawn(async move { inner.add(&uri, output_folder.map(PathBuf::from)).await });
+        let task = RUNTIME.spawn(async move {
+            inner
+                .add(&uri, output_folder.map(PathBuf::from), organize)
+                .await
+        });
         self.adds().insert(token.clone(), task.abort_handle());
         let result = task.await;
         self.adds().remove(&token);

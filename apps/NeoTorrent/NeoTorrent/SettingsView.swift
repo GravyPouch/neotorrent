@@ -7,6 +7,7 @@ import dnssd
 @Observable
 final class Preferences {
     static let downloadDirKey = "preferences.downloadDir"
+    static let organizeDownloadsKey = "preferences.organizeDownloads"
     static let downloadMBpsKey = "preferences.downloadMBps"
     static let uploadMBpsKey = "preferences.uploadMBps"
     static let playSoundsKey = "preferences.playSounds"
@@ -21,6 +22,10 @@ final class Preferences {
     /// Where new torrents are saved. Existing torrents keep their folder.
     var downloadDir: String {
         didSet { UserDefaults.standard.set(downloadDir, forKey: Self.downloadDirKey) }
+    }
+    /// File new torrents under `<year>/<first letter>/<title>/` in `downloadDir`.
+    var organizeDownloads: Bool {
+        didSet { UserDefaults.standard.set(organizeDownloads, forKey: Self.organizeDownloadsKey) }
     }
     /// 0 = unlimited. Megabytes per second.
     var downloadMBps: Double {
@@ -84,7 +89,7 @@ final class Preferences {
     @ObservationIgnored private var bonjour: DNSServiceRef?
 
     static var defaultDownloadDir: String {
-        (NSHomeDirectory() as NSString).appendingPathComponent("Downloads")
+        (NSHomeDirectory() as NSString).appendingPathComponent("Movies")
     }
 
     init() {
@@ -94,6 +99,7 @@ final class Preferences {
         self.uploadMBps = Self.clampRate(d.double(forKey: Self.uploadMBpsKey))
         self.seedRatioLimit = d.double(forKey: Self.seedRatioLimitKey)
         // For bools, default to true if never set.
+        self.organizeDownloads = d.object(forKey: Self.organizeDownloadsKey) as? Bool ?? true
         self.playSounds = d.object(forKey: Self.playSoundsKey) as? Bool ?? true
         self.preventSleep = d.object(forKey: Self.preventSleepKey) as? Bool ?? true
         self.videoPlayer = d.string(forKey: Self.videoPlayerKey) ?? VideoPlayer.builtInID
@@ -163,6 +169,7 @@ struct SettingsView: View {
                                 }
                             }
                         }
+                        Toggle("Organize by year and title", isOn: $bindable.organizeDownloads)
                         Text("New torrents are saved here. Existing torrents keep their location.")
                             .font(.caption)
                             .foregroundStyle(.secondary)

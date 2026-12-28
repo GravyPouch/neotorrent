@@ -164,11 +164,13 @@ impl NeoTorrentSession {
     /// Add a magnet link, http(s) .torrent URL, or local .torrent file
     /// (path or `file://` URL). `output_folder` overrides the session's
     /// default download folder; multi-file torrents still get their own
-    /// subfolder inside it.
+    /// subfolder inside it. `organize` instead files the torrent under
+    /// `<year>/<initial>/<title>/` in that folder (see `shelf`).
     pub async fn add(
         &self,
         uri: &str,
         output_folder: Option<PathBuf>,
+        organize: bool,
     ) -> Result<AddedTorrent, SessionError> {
         let add = if uri.starts_with("magnet:") {
             // librqbit only detects duplicates after resolving metadata, which
@@ -194,33 +196,46 @@ impl NeoTorrentSession {
             overwrite: true,
             ..Default::default()
         };
-        let add = match output_folder.filter(|f| f != &self.download_dir) {
-            None => add,
-            Some(folder) => {
-                // An explicit output_folder disables librqbit's per-torrent
-                // subfolder, so resolve metadata first and recreate it.
-                let resp = self
-                    .inner
-                    .add_torrent(
-                        add,
-                        Some(AddTorrentOptions {
-                            list_only: true,
-                            ..Default::default()
-                        }),
-                    )
-                    .await?;
-                let AddTorrentResponse::ListOnly(r) = resp else {
-                    return Err(SessionError::Torrent("expected list-only response".into()));
+        let base = output_folder.unwrap_or_else(|| self.download_dir.clone());
+        let add = if !organize && base == self.download_dir {
+            add
+        } else {
+            // An explicit output_folder disables librqbit's per-torrent
+            // subfolder, and the shelf depends on the torrent's name, so
+            // resolve metadata first and build the folder ourselves.
+            let resp = self
+                .inner
+                .add_torrent(
+                    add,
+                    Some(AddTorrentOptions {
+                        list_only: true,
+                        ..Default::default()
+                    }),
+                )
+                .await?;
+            let AddTorrentResponse::ListOnly(r) = resp else {
+                return Err(SessionError::Torrent("expected list-only response".into()));
+            };
+            let sub = r
+                .output_folder
+                .strip_prefix(&self.download_dir)
+                .unwrap_or(Path::new(""));
+            let folder = if organize {
+                // A single-file torrent has no subfolder and is named after
+                // its file.
+                let is_file = sub.as_os_str().is_empty();
+                let name = match r.info.name.as_ref().map(|n| &n.0[..]) {
+                    Some(n) if !n.is_empty() => String::from_utf8_lossy(n).into_owned(),
+                    _ => sub.to_string_lossy().into_owned(),
                 };
-                let sub = r
-                    .output_folder
-                    .strip_prefix(&self.download_dir)
-                    .unwrap_or(Path::new(""));
-                opts.output_folder = Some(folder.join(sub).to_string_lossy().into_owned());
-                opts.only_files = r.only_files;
-                opts.initial_peers = Some(r.seen_peers);
-                AddTorrent::TorrentFileBytes(r.torrent_bytes)
-            }
+                base.join(shelf(&name, is_file))
+            } else {
+                base.join(sub)
+            };
+            opts.output_folder = Some(folder.to_string_lossy().into_owned());
+            opts.only_files = r.only_files;
+            opts.initial_peers = Some(r.seen_peers);
+            AddTorrent::TorrentFileBytes(r.torrent_bytes)
         };
         opts.preferred_id = Some(self.next_id.fetch_add(1, Ordering::Relaxed));
 
@@ -482,6 +497,88 @@ impl NeoTorrentSession {
         self.http_task.abort();
         self.inner.stop().await;
     }
+}
+
+/// Words that end the title in a release name that has no year.
+const RELEASE_TAGS: [&str; 16] = [
+    "bluray", "brrip", "bdrip", "webrip", "webdl", "hdtv", "dvdrip", "hdrip", "x264", "x265",
+    "h264", "h265", "hevc", "remux", "uhd", "4k",
+];
+
+/// Where a torrent called `name` goes in an organized download folder:
+/// `<year>/<initial>/<title>`, e.g. `2019/P/Parasite` for
+/// "Parasite.2019.1080p.BluRay". The year is the last standalone 1900–2099
+/// number in the name ("Unknown Year" without one). The title is what comes
+/// before the year or the first release tag, with separators turned into
+/// spaces; `is_file` drops a file extension first. The initial is the
+/// title's first letter, or `#` for anything else.
+fn shelf(name: &str, is_file: bool) -> PathBuf {
+    let extension = Path::new(name).extension().and_then(|e| e.to_str());
+    let name = match extension {
+        Some(e) if is_file && e.len() <= 4 && !e.bytes().all(|b| b.is_ascii_digit()) => {
+            &name[..name.len() - e.len() - 1]
+        }
+        _ => name,
+    };
+    // A leading "[group]" isn't part of the title.
+    let name = match name.trim_start().strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or(name, |(_, after)| after),
+        None => name,
+    };
+
+    let mut words: Vec<(usize, &str)> = Vec::new();
+    let mut start = None;
+    for (i, c) in name.char_indices().chain([(name.len(), ' ')]) {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                words.push((s, &name[s..i]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let is_year = |w: &str| {
+        w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()) && ("1900"..="2099").contains(&w)
+    };
+    let is_tag = |w: &str| {
+        let w = w.to_ascii_lowercase();
+        let resolution = w
+            .strip_suffix(['p', 'i'])
+            .is_some_and(|n| (3..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+        resolution || RELEASE_TAGS.contains(&w.as_str())
+    };
+    let year = words.iter().rposition(|(_, w)| is_year(w));
+    // The first word is always title: "1917", "2012".
+    let end = words
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(i, (_, w))| Some(*i) == year || is_tag(w))
+        .map_or(name.len(), |(_, (at, _))| *at);
+
+    let title: String = name[..end]
+        .chars()
+        .map(|c| {
+            if matches!(c, '.' | '_' | '/' | ':') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = title
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '(')
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, ')' | '!' | '?'));
+    let title = if title.is_empty() { "Unknown" } else { title };
+    let initial = match title.chars().find(|c| c.is_alphanumeric()) {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().collect(),
+        _ => "#".to_string(),
+    };
+    Path::new(year.map_or("Unknown Year", |i| words[i].1))
+        .join(initial)
+        .join(title)
 }
 
 /// A torrent's files. Empty until its metadata is resolved.
@@ -746,8 +843,8 @@ mod tests {
         let fx = Fixture::new("dup");
         let t = fx.torrent("a.bin", &[("a.bin", 1000)]).await;
         let s = fx.session().await;
-        let first = s.add(t.to_str().unwrap(), None).await.unwrap();
-        let second = s.add(t.to_str().unwrap(), None).await.unwrap();
+        let first = s.add(t.to_str().unwrap(), None, false).await.unwrap();
+        let second = s.add(t.to_str().unwrap(), None, false).await.unwrap();
         assert!(!first.already_managed);
         assert_eq!(
             second,
@@ -771,7 +868,7 @@ mod tests {
             .into_iter()
             .map(|p| {
                 let s = s.clone();
-                tokio::spawn(async move { s.add(p.to_str().unwrap(), None).await.unwrap() })
+                tokio::spawn(async move { s.add(p.to_str().unwrap(), None, false).await.unwrap() })
             })
             .collect();
         let mut ids = Vec::new();
@@ -793,10 +890,10 @@ mod tests {
         let multi = fx.torrent("pack", &[("x.bin", 10), ("y.bin", 20)]).await;
         let s = fx.session().await;
 
-        let a = s.add(single.to_str().unwrap(), None).await.unwrap();
+        let a = s.add(single.to_str().unwrap(), None, false).await.unwrap();
         assert_eq!(s.output_folder(a.id).unwrap(), fx.downloads());
 
-        let b = s.add(multi.to_str().unwrap(), None).await.unwrap();
+        let b = s.add(multi.to_str().unwrap(), None, false).await.unwrap();
         assert_eq!(s.output_folder(b.id).unwrap(), fx.downloads().join("pack"));
     }
 
@@ -807,10 +904,65 @@ mod tests {
         let other = fx.root.join("elsewhere");
         let s = fx.session().await;
         let added = s
-            .add(multi.to_str().unwrap(), Some(other.clone()))
+            .add(multi.to_str().unwrap(), Some(other.clone()), false)
             .await
             .unwrap();
         assert_eq!(s.output_folder(added.id).unwrap(), other.join("pack"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn organized_adds_are_filed_by_year_and_initial() {
+        let fx = Fixture::new("organize");
+        let multi = fx
+            .torrent("parasite.2019.1080p", &[("x.bin", 10), ("y.bin", 20)])
+            .await;
+        let single = fx.torrent("one.bin", &[("one.bin", 1000)]).await;
+        let other = fx.root.join("elsewhere");
+        let s = fx.session().await;
+
+        let a = s.add(multi.to_str().unwrap(), None, true).await.unwrap();
+        assert_eq!(
+            s.output_folder(a.id).unwrap(),
+            fx.downloads().join("2019/P/parasite")
+        );
+        let b = s
+            .add(single.to_str().unwrap(), Some(other.clone()), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            s.output_folder(b.id).unwrap(),
+            other.join("Unknown Year/O/one")
+        );
+    }
+
+    #[test]
+    fn shelf_picks_year_initial_and_title() {
+        let shelf = |n, file| shelf(n, file).to_string_lossy().into_owned();
+        assert_eq!(
+            shelf("Parasite.2019.1080p.BluRay.x264", false),
+            "2019/P/Parasite"
+        );
+        assert_eq!(
+            shelf("Blade Runner 2049 (2017) 2160p", false),
+            "2017/B/Blade Runner 2049"
+        );
+        assert_eq!(
+            shelf("2001.A.Space.Odyssey.1968.mkv", true),
+            "1968/#/2001 A Space Odyssey"
+        );
+        assert_eq!(shelf("1917.1080p.WEBRip", false), "1917/#/1917");
+        assert_eq!(
+            shelf("[grp] élan_vital 1080p", false),
+            "Unknown Year/É/élan vital"
+        );
+        assert_eq!(
+            shelf("(500) Days of Summer (2009)", false),
+            "2009/#/(500) Days of Summer"
+        );
+        assert_eq!(shelf("Mr.Nobody", false), "Unknown Year/M/Mr Nobody");
+        assert_eq!(shelf("clip.mkv", true), "Unknown Year/C/clip");
+        assert_eq!(shelf("a/b:c", false), "Unknown Year/A/a b c");
+        assert_eq!(shelf("", false), "Unknown Year/U/Unknown");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -819,11 +971,14 @@ mod tests {
         let t = fx.torrent("a.bin", &[("a.bin", 1000)]).await;
         let s = fx.session().await;
         let url = url::Url::from_file_path(&t).unwrap();
-        assert!(s.add(url.as_str(), None).await.is_ok());
+        assert!(s.add(url.as_str(), None, false).await.is_ok());
 
         let not_torrent = fx.root.join("notes.txt");
         std::fs::write(&not_torrent, "hello").unwrap();
-        assert!(s.add(not_torrent.to_str().unwrap(), None).await.is_err());
+        assert!(s
+            .add(not_torrent.to_str().unwrap(), None, false)
+            .await
+            .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -832,7 +987,11 @@ mod tests {
         let multi = fx.torrent("pack", &[("x.bin", 10), ("y.bin", 20)]).await;
         let id = {
             let s = fx.session().await;
-            let id = s.add(multi.to_str().unwrap(), None).await.unwrap().id;
+            let id = s
+                .add(multi.to_str().unwrap(), None, false)
+                .await
+                .unwrap()
+                .id;
             wait_for_state(&s, id, TorrentState::Live).await;
             s.set_only_files(id, vec![1]).await.unwrap();
             s.pause(id).await.unwrap();
@@ -845,7 +1004,7 @@ mod tests {
         assert_eq!(selected, vec![false, true]);
 
         let next = fx.torrent("later.bin", &[("later.bin", 5)]).await;
-        let added = s.add(next.to_str().unwrap(), None).await.unwrap();
+        let added = s.add(next.to_str().unwrap(), None, false).await.unwrap();
         assert!(added.id > id);
     }
 
@@ -872,7 +1031,7 @@ mod tests {
         let t = fx.torrent(name, &[(name, 5000)]).await;
         std::fs::copy(fx.root.join("src").join(name), fx.downloads().join(name)).unwrap();
         let s = fx.session().await;
-        let id = s.add(t.to_str().unwrap(), None).await.unwrap().id;
+        let id = s.add(t.to_str().unwrap(), None, false).await.unwrap().id;
         for _ in 0..100 {
             if snapshot(&s.handle(id).unwrap()).is_finished {
                 return (s, id);

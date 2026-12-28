@@ -35,7 +35,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("file has no parent folder")?
         .to_path_buf();
     let session = NeoTorrentSession::new(downloads, state.clone()).await?;
-    let id = session.add(&torrent.to_string_lossy(), None).await?.id;
+    let id = session
+        .add(&torrent.to_string_lossy(), None, false)
+        .await?
+        .id;
     while !snapshot(&session.handle(id)?).is_finished {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

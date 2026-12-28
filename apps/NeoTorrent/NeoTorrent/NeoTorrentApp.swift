@@ -328,6 +328,7 @@ final class SessionHolder {
             let added = try await session.addTorrent(
                 uri: uri,
                 outputFolder: prefs?.downloadDir,
+                organize: prefs?.organizeDownloads ?? false,
                 token: entry.id.uuidString
             )
             guard pendingAdds.contains(where: { $0.id == entry.id }) else {
